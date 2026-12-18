@@ -70,6 +70,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   type ComponentProps,
@@ -616,6 +617,7 @@ function WorkspaceOfficeTabs(props: WorkspaceDocumentProps & { readonly relative
   const surfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, props.threadRef).surfaces,
   );
+  const mount = useId();
   const { relativePath, absolutePath, name } = props;
   const current = { relativePath, absolutePath, name };
   const [tabs, setTabs] = useState({
@@ -623,16 +625,19 @@ function WorkspaceOfficeTabs(props: WorkspaceDocumentProps & { readonly relative
     previous: null as typeof current | null,
     visit: 0,
   });
-  const { previous, visit } = tabs;
-  if (tabs.current.absolutePath !== absolutePath) {
-    setTabs({ current, previous: tabs.current, visit: visit + 1 });
-  } else if (
-    previous &&
-    !surfaces.some(
-      (tab) => tab.kind === "file" && !tab.attachment && tab.relativePath === previous.relativePath,
+  const switched = tabs.current.absolutePath !== absolutePath;
+  const candidate = switched ? tabs.current : tabs.previous;
+  const previous =
+    candidate &&
+    surfaces.some(
+      (tab) =>
+        tab.kind === "file" && !tab.attachment && tab.relativePath === candidate.relativePath,
     )
-  ) {
-    setTabs({ ...tabs, previous: null });
+      ? candidate
+      : null;
+  const visit = switched ? tabs.visit + 1 : tabs.visit;
+  if (switched || previous !== tabs.previous) {
+    setTabs({ current, previous, visit });
   }
   // Moving a scroller in the DOM resets it in Chromium. Alternate which slot is active.
   const slots = visit % 2 === 0 ? [current, previous] : [previous, current];
@@ -651,7 +656,7 @@ function WorkspaceOfficeTabs(props: WorkspaceDocumentProps & { readonly relative
               {...props}
               {...tab}
               inactive={inactive}
-              visit={visit}
+              visit={`${mount}:${visit}`}
               actionsTarget={inactive ? null : props.actionsTarget}
             />
           </div>
@@ -664,7 +669,7 @@ function WorkspaceOfficeTabs(props: WorkspaceDocumentProps & { readonly relative
 function WorkspaceDocumentPreview(
   props: WorkspaceDocumentProps & {
     readonly inactive?: boolean;
-    readonly visit?: number;
+    readonly visit?: string;
   },
 ) {
   const resource =
@@ -688,7 +693,7 @@ function WorkspaceDocumentPreview(
     revisioned && !props.inactive ? resource : null,
     props.visit === undefined
       ? (props.workspaceMutationId ?? undefined)
-      : JSON.stringify([props.workspaceMutationId, props.visit]),
+      : JSON.stringify([props.workspaceMutationId, props.visit, props.refreshRevision]),
   );
   const resolved =
     assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? props.workspaceMutationId) : undefined;
@@ -703,8 +708,12 @@ function WorkspaceDocumentPreview(
       : (resolved ?? shown);
   const [prepared, setPrepared] = useState<string | null>(null);
   const key = JSON.stringify([revision, props.refreshRevision]);
-  const ready = useStableCallback(() => {
-    if (assetUrl._tag === "Success" && assetUrl.fileRevision !== undefined) setPrepared(key);
+  // A failed or replaced preview must not remount under its last known revision while hidden.
+  if (prepared !== null && prepared !== key) setPrepared(null);
+  const ready = useStableCallback((retain: boolean) => {
+    setPrepared(
+      retain && assetUrl._tag === "Success" && assetUrl.fileRevision !== undefined ? key : null,
+    );
   });
   if (props.inactive && prepared !== key) return null;
   // Waiting on the first revision keeps the preview from mounting twice when it opens.

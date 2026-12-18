@@ -6,7 +6,7 @@ import {
   type ProjectReadFileResult,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
+import { StrictMode, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
@@ -80,7 +80,8 @@ vi.mock(import("~/assets/assetUrls"), async (original) => ({
     resource: import("@t3tools/contracts").AssetResource | null,
     revision?: string | null,
   ) => {
-    if (resource) state.assetResources.push(resource);
+    if (!resource) return { _tag: "Loading" };
+    state.assetResources.push(resource);
     return state.assetUrlForRevision ? state.assetUrlForRevision(revision) : state.assetUrl;
   },
 }));
@@ -136,7 +137,11 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
 });
 // The Word engine compiles a large WebAssembly bundle; these tests only need the URL it loads.
 vi.mock(import("./OfficeFilePreview"), () => ({
-  OfficeFilePreview: ({ src }: { src: string }) => <div data-testid="office-preview">{src}</div>,
+  OfficeFilePreview({ src }: { src: string }) {
+    const ready = useContext(OfficePreviewReady);
+    useEffect(() => ready?.(true), [ready]);
+    return <div data-testid="office-preview">{src}</div>;
+  },
 }));
 vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
 vi.mock(import("./FileBrowserPanel"), () => ({
@@ -200,6 +205,8 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 import { __resetClientSettingsPersistenceForTests } from "~/hooks/useSettings";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { shouldTypeToFocusComposer } from "~/components/chat/composerFocusRedirect";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { OfficePreviewReady } from "./previewPosition";
 import FilePreviewPanel from "./FilePreviewPanel";
 
 const environmentId = EnvironmentId.make("markdown-preview-test");
@@ -730,6 +737,85 @@ describe("rendered Markdown task saves", () => {
 });
 
 describe("workspace document previews", () => {
+  it("keeps a prepared comparison tab until it closes", async () => {
+    using _settings = setup();
+    const panel = useRightPanelStore.getState();
+    panel.openFile(threadRef, "report.docx");
+    panel.openFile(threadRef, "other.docx");
+    try {
+      await using screen = await render(documentPreview("m", "r1"));
+      const first = screen.getByText("/assets/report.docx?mint=1");
+      await expect.element(first).toBeVisible();
+      const original = first.element();
+
+      await screen.rerender(filePreview("other.docx", "m"));
+      const second = screen.getByText("/assets/report.docx?mint=2");
+      await expect.element(second).toBeVisible();
+      expect(original.closest("[inert]")).not.toBeNull();
+      const other = second.element();
+
+      await screen.rerender(documentPreview("m", "r1"));
+      await expect.element(first).toBeVisible();
+      expect(first.element()).toBe(original);
+      expect(other.closest("[inert]")).not.toBeNull();
+      expect(state.mintUrl).toHaveBeenCalledTimes(2);
+
+      await act(async () => panel.closeSurface(threadRef, "file:other.docx"));
+      expect(other.isConnected).toBe(false);
+      expect(original.isConnected).toBe(true);
+    } finally {
+      panel.removeThread(threadRef);
+    }
+  });
+
+  it("does not re-open a failed comparison tab in the background", async () => {
+    using _settings = setup();
+    const panel = useRightPanelStore.getState();
+    panel.openFile(threadRef, "report.docx");
+    panel.openFile(threadRef, "other.docx");
+    try {
+      await using screen = await render(documentPreview("m", "r1"));
+      await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+      state.assetUrl = { _tag: "Failure" };
+      await screen.rerender(filePreview("report.docx", "m2"));
+      await expect
+        .element(screen.getByTestId("office-preview"))
+        .toHaveTextContent("/assets/report.docx?mint=2");
+
+      state.assetUrl = {
+        _tag: "Success",
+        url: "/other.docx",
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        fileRevision: "r2",
+      };
+      await screen.rerender(filePreview("other.docx", "m"));
+      await expect.element(screen.getByText("/assets/report.docx?mint=2")).not.toBeInTheDocument();
+      expect(state.mintUrl).toHaveBeenCalledTimes(3);
+    } finally {
+      panel.removeThread(threadRef);
+    }
+  });
+
+  it("requests a fresh revision after reopening or manually refreshing a document", async () => {
+    using _settings = setup();
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    const revisions = new Set<string | null | undefined>();
+    state.assetUrlForRevision = (revision) => {
+      revisions.add(revision);
+      return state.assetUrl;
+    };
+    await using screen = await render(documentPreview("edit", "r1"));
+    await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+    expect(revisions.size).toBe(1);
+
+    await screen.rerender(<div />);
+    await screen.rerender(documentPreview("edit", "r1"));
+    await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+    expect(revisions.size).toBe(2);
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+    expect(revisions.size).toBe(3);
+  });
+
   it("keeps an unchanged document loaded when another workspace change lands", async () => {
     using _settings = setup();
     await using screen = await render(documentPreview("mutation-1", "revision-1"));

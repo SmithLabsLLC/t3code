@@ -30,7 +30,7 @@ export default function OfficeViewer(
 ) {
   const m = useMessages();
   const onReady = useContext(OfficePreviewReady);
-  const markReady = useEffectEvent(() => onReady?.());
+  const markReady = useEffectEvent((retain: boolean) => onReady?.(retain));
   const readMessages = useEffectEvent(() => m);
   const gt = useGT();
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
@@ -39,9 +39,10 @@ export default function OfficeViewer(
   const [prepared, setPrepared] = useState<Extract<OfficeWorkerResult, { bytes: ArrayBuffer }>>();
   const submitPassword = useRef<((password: string) => void) | null>(null);
   const [details, setDetails] = useState("");
-  const fail = useStableCallback((cause: unknown) =>
-    setError(previewErrorText(cause, m(msg("Could not render this Office document.")), m)),
-  );
+  const fail = useStableCallback((cause: unknown) => {
+    onReady?.(false);
+    setError(previewErrorText(cause, m(msg("Could not render this Office document.")), m));
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Open XML fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
     const controller = new AbortController();
@@ -82,11 +83,12 @@ export default function OfficeViewer(
       clearTimeout(timer);
       if (event.data.type === "password") {
         encrypted = true;
+        markReady(false);
         setIncorrectPassword(event.data.incorrect);
       } else if (event.data.type === "error")
         failure(new Error(previewFailureText(event.data, readMessages())));
       else if ("bytes" in event.data) {
-        if (!encrypted && event.data.bytes.byteLength <= OFFICE_PREVIEW_MAX_BYTES) markReady();
+        markReady(!encrypted && event.data.bytes.byteLength <= OFFICE_PREVIEW_MAX_BYTES);
         setPrepared(event.data);
         worker.terminate();
       }
