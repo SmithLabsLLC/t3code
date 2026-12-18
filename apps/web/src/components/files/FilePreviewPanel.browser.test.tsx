@@ -139,7 +139,10 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
 vi.mock(import("./OfficeFilePreview"), () => ({
   OfficeFilePreview({ src }: { src: string }) {
     const ready = useContext(OfficePreviewReady);
-    useEffect(() => ready?.(true), [ready]);
+    useEffect(() => {
+      ready?.(true);
+      return () => ready?.(false);
+    }, [ready]);
     return <div data-testid="office-preview">{src}</div>;
   },
 }));

@@ -1,5 +1,6 @@
 import { render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
+import { OfficePreviewReady } from "./previewPosition";
 import "~/index.css";
 
 const { refresh, assetUrlState } = vi.hoisted(() => ({
@@ -462,13 +463,16 @@ it.each([100])("prepares all %i pages of a table-heavy Word report", async (page
   // Binary media must not consume the document's markup budget.
   archive.file("word/media/image.png", new Uint8Array(2_500_000));
   const file = await archive.generateAsync({ type: "blob", compression: "DEFLATE" });
+  const ready = vi.fn<(retain: boolean) => void>();
   await using screen = await render(
-    <AttachmentFilePreview
-      name="report.docx"
-      mimeType="application/octet-stream"
-      file={file}
-      sizeBytes={file.size}
-    />,
+    <OfficePreviewReady value={ready}>
+      <AttachmentFilePreview
+        name="report.docx"
+        mimeType="application/octet-stream"
+        file={file}
+        sizeBytes={file.size}
+      />
+    </OfficePreviewReady>,
   );
   // The first Office preview in the file loads the lazy viewer chain and the preparation worker.
   await vi.waitFor(() => expect(screen.container.textContent).toContain("page " + pages), {
@@ -476,6 +480,11 @@ it.each([100])("prepares all %i pages of a table-heavy Word report", async (page
   });
   expect(screen.container.textContent).not.toContain("Preview limited");
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+  expect(ready).toHaveBeenLastCalledWith(true);
+
+  // Losing the connection can remove the viewer while its comparison tab stays open.
+  await screen.rerender(<OfficePreviewReady value={ready} />);
+  expect(ready).toHaveBeenLastCalledWith(false);
 });
 
 it.each([
@@ -487,13 +496,16 @@ it.each([
 ] as const)("opens the password-protected document at %s", async (src, kind, content) => {
   const blob = await fetch(src).then((response) => response.blob());
   const file = new File([blob], `locked.${kind}`, { type: "application/octet-stream" });
+  const ready = vi.fn<(retain: boolean) => void>();
   await using screen = await render(
-    <AttachmentFilePreview
-      name={file.name}
-      mimeType={file.type}
-      file={file}
-      sizeBytes={file.size}
-    />,
+    <OfficePreviewReady value={ready}>
+      <AttachmentFilePreview
+        name={file.name}
+        mimeType={file.type}
+        file={file}
+        sizeBytes={file.size}
+      />
+    </OfficePreviewReady>,
   );
   const password = screen.getByLabelText("File password");
   await password.fill("wrong");
@@ -509,4 +521,5 @@ it.each([
       expect(frame?.getAttribute("srcdoc")).toContain(content);
     });
   }
+  expect(ready).not.toHaveBeenCalledWith(true);
 });

@@ -111,6 +111,8 @@ export default function OfficeViewer(
         failure(cause);
       });
     return () => {
+      // A disconnect can unmount the viewer without changing the file revision.
+      markReady(false);
       submitPassword.current = null;
       controller.abort();
       worker.terminate();
