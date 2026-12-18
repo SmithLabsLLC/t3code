@@ -7887,16 +7887,27 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 next.delete(update.toolCallId);
                 return next;
               });
-              // When continuations are enabled, the wake turn's finalize clears the roster once
-              // the agent reacts; clearing early can finalize a delegated child before its reply.
-              if (active === null && !postSettleContinuationEnabled) {
+              // Between turns, leave the roster for the wake when continuations are enabled.
+              // Clearing it early can finalize a delegated child before its reply. A live
+              // follow-up already owns the roster and can drop just the finished command.
+              const followUp =
+                active?.finalized === false && active.nativeThreadId === owner.nativeThreadId;
+              if (followUp || (active === null && !postSettleContinuationEnabled)) {
                 const previous = (yield* Ref.get(providerThreadByNativeSessionId)).get(
                   owner.nativeThreadId,
                 );
                 if (previous !== undefined) {
-                  const pendingBackgroundTasks = yield* pendingDetachedAwaitedTasks(
-                    owner.nativeThreadId,
-                  );
+                  const pendingBackgroundTasks = followUp
+                    ? previous.pendingBackgroundTasks?.filter(
+                        (task) => task.awaited !== true || task.taskId !== update.toolCallId,
+                      )
+                    : yield* pendingDetachedAwaitedTasks(owner.nativeThreadId);
+                  if (
+                    pendingBackgroundTasks === undefined ||
+                    (followUp &&
+                      pendingBackgroundTasks.length === previous.pendingBackgroundTasks?.length)
+                  )
+                    return true;
                   const refreshed: OrchestrationV2ProviderThread = {
                     ...previous,
                     pendingBackgroundTasks,
