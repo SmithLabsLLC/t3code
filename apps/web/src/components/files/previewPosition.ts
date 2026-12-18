@@ -1,5 +1,8 @@
 import { createContext } from "react";
 
+/** A workspace Office tab may stay mounted only after preparing an unprotected file. */
+export const OfficePreviewReady = createContext<(() => void) | null>(null);
+
 /** Names the open workspace file per environment and thread, so viewers outlive remounts. */
 export const PreviewPositionKey = createContext<string | null>(null);
 

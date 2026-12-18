@@ -2,7 +2,7 @@ import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { useMessages, msg, T, useGT } from "gt-react";
-import { useEffectEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useContext, useEffectEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import {
   FileSurfaceFailure,
@@ -11,10 +11,12 @@ import {
   FILE_SURFACE_SUBHEADER_CLASS,
 } from "./fileSurfaceChrome";
 import {
+  OFFICE_PREVIEW_MAX_BYTES,
   officePreviewDownloadLimit,
   type OfficeFileSource,
   type OfficeWorkerResult,
 } from "./officePreviewProtocol";
+import { OfficePreviewReady } from "./previewPosition";
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
@@ -27,6 +29,8 @@ export default function OfficeViewer(
   },
 ) {
   const m = useMessages();
+  const onReady = useContext(OfficePreviewReady);
+  const markReady = useEffectEvent(() => onReady?.());
   const readMessages = useEffectEvent(() => m);
   const gt = useGT();
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
@@ -61,6 +65,7 @@ export default function OfficeViewer(
           ),
         30_000,
       );
+    let encrypted = false;
     let timer = props.allowLargeFile ? undefined : startTimeout();
     submitPassword.current = (password) => {
       timer = startTimeout();
@@ -75,10 +80,13 @@ export default function OfficeViewer(
     worker.addEventListener("message", (event: MessageEvent<OfficeWorkerResult>) => {
       if (controller.signal.aborted) return;
       clearTimeout(timer);
-      if (event.data.type === "password") setIncorrectPassword(event.data.incorrect);
-      else if (event.data.type === "error")
+      if (event.data.type === "password") {
+        encrypted = true;
+        setIncorrectPassword(event.data.incorrect);
+      } else if (event.data.type === "error")
         failure(new Error(previewFailureText(event.data, readMessages())));
       else if ("bytes" in event.data) {
+        if (!encrypted && event.data.bytes.byteLength <= OFFICE_PREVIEW_MAX_BYTES) markReady();
         setPrepared(event.data);
         worker.terminate();
       }

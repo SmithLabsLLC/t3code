@@ -1,5 +1,9 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
+import {
+  type FileTabMode,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import {
   DownloadIcon,
   CopyIcon,
@@ -118,7 +122,12 @@ import { FileExplorerPane } from "./FileExplorerPane";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./filePath";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
-import { createPositionMemory, PreviewPositionKey, previewPositionKey } from "./previewPosition";
+import {
+  createPositionMemory,
+  PreviewPositionKey,
+  previewPositionKey,
+  OfficePreviewReady,
+} from "./previewPosition";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import {
   type FileCommentAnnotationEntry,
@@ -574,7 +583,7 @@ function WorkspaceAudioPreview(props: {
   );
 }
 
-function WorkspaceDocumentPreview(props: {
+type WorkspaceDocumentProps = {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef;
   readonly draft: boolean;
@@ -586,7 +595,78 @@ function WorkspaceDocumentPreview(props: {
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
   readonly actionsTarget: HTMLElement | null | undefined;
-}) {
+};
+
+function WorkspaceFileDocument(props: WorkspaceDocumentProps & { readonly relativePath: string }) {
+  const kind = officePreviewKind({ name: props.name });
+  const scope = JSON.stringify([
+    props.environmentId,
+    props.threadRef.threadId,
+    props.workspaceRoot,
+  ]);
+  if (!props.draft && (kind === "docx" || kind === "pptx" || kind === "xlsx")) {
+    return <WorkspaceOfficeTabs key={scope} {...props} />;
+  }
+  return <WorkspaceDocumentPreview key={`${scope}:${props.absolutePath}`} {...props} />;
+}
+
+// Keep one comparison tab, within this panel only. A new visit asks for the file revision
+// again so a replacement at the same path cannot reuse the old document.
+function WorkspaceOfficeTabs(props: WorkspaceDocumentProps & { readonly relativePath: string }) {
+  const surfaces = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, props.threadRef).surfaces,
+  );
+  const { relativePath, absolutePath, name } = props;
+  const current = { relativePath, absolutePath, name };
+  const [tabs, setTabs] = useState({
+    current,
+    previous: null as typeof current | null,
+    visit: 0,
+  });
+  const { previous, visit } = tabs;
+  if (tabs.current.absolutePath !== absolutePath) {
+    setTabs({ current, previous: tabs.current, visit: visit + 1 });
+  } else if (
+    previous &&
+    !surfaces.some(
+      (tab) => tab.kind === "file" && !tab.attachment && tab.relativePath === previous.relativePath,
+    )
+  ) {
+    setTabs({ ...tabs, previous: null });
+  }
+  // Moving a scroller in the DOM resets it in Chromium. Alternate which slot is active.
+  const slots = visit % 2 === 0 ? [current, previous] : [previous, current];
+  return (
+    <div className="relative min-h-0 flex-1">
+      {slots.map((tab) => {
+        if (!tab) return null;
+        const inactive = tab === previous;
+        return (
+          <div
+            key={tab.absolutePath}
+            inert={inactive}
+            className={cn("absolute inset-0 flex flex-col", inactive && "invisible")}
+          >
+            <WorkspaceDocumentPreview
+              {...props}
+              {...tab}
+              inactive={inactive}
+              visit={visit}
+              actionsTarget={inactive ? null : props.actionsTarget}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function WorkspaceDocumentPreview(
+  props: WorkspaceDocumentProps & {
+    readonly inactive?: boolean;
+    readonly visit?: number;
+  },
+) {
   const resource =
     props.draft && props.document
       ? {
@@ -605,8 +685,10 @@ function WorkspaceDocumentPreview(props: {
   const revisioned = resource._tag === "media-file";
   const assetUrl = useAssetUrlState(
     props.environmentId,
-    revisioned ? resource : null,
-    props.workspaceMutationId ?? undefined,
+    revisioned && !props.inactive ? resource : null,
+    props.visit === undefined
+      ? (props.workspaceMutationId ?? undefined)
+      : JSON.stringify([props.workspaceMutationId, props.visit]),
   );
   const resolved =
     assetUrl._tag === "Success" ? (assetUrl.fileRevision ?? props.workspaceMutationId) : undefined;
@@ -619,21 +701,29 @@ function WorkspaceDocumentPreview(props: {
     : assetUrl._tag === "Failure"
       ? `failure:${props.workspaceMutationId}`
       : (resolved ?? shown);
+  const [prepared, setPrepared] = useState<string | null>(null);
+  const key = JSON.stringify([revision, props.refreshRevision]);
+  const ready = useStableCallback(() => {
+    if (assetUrl._tag === "Success" && assetUrl.fileRevision !== undefined) setPrepared(key);
+  });
+  if (props.inactive && prepared !== key) return null;
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
     return <FileSurfaceLoading />;
   }
   return (
-    <AttachmentFilePreview
-      key={`${revision}:${props.refreshRevision}`}
-      name={props.name}
-      mimeType="application/octet-stream"
-      sizeBytes={0}
-      asset={{ environmentId: props.environmentId, resource }}
-      origin={gt({ context: "label for a file opened from the workspace" })`File`}
-      sourceOnly={props.sourceOnly}
-      actionsTarget={props.actionsTarget}
-    />
+    <OfficePreviewReady value={props.visit === undefined ? null : ready}>
+      <AttachmentFilePreview
+        key={key}
+        name={props.name}
+        mimeType="application/octet-stream"
+        sizeBytes={0}
+        asset={{ environmentId: props.environmentId, resource }}
+        origin={gt({ context: "label for a file opened from the workspace" })`File`}
+        sourceOnly={props.sourceOnly}
+        actionsTarget={props.actionsTarget}
+      />
+    </OfficePreviewReady>
   );
 }
 
@@ -2137,13 +2227,12 @@ function FilePreviewPanelContent({
           ) : relativePath &&
             absolutePath &&
             (isDocument || file.readError?.failure === "binary_file") ? (
-            <WorkspaceDocumentPreview
-              key={`${environmentId}:${threadRef.threadId}:${absolutePath}`}
+            <WorkspaceFileDocument
+              relativePath={relativePath}
               environmentId={environmentId}
               threadRef={threadRef}
               draft={draft}
               document={isDocument}
-              // The panel's toggle already chose source over its own browser preview.
               sourceOnly={isHtml}
               absolutePath={absolutePath}
               workspaceRoot={cwd}
