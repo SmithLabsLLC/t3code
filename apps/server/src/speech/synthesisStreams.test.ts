@@ -361,18 +361,27 @@ it.effect("fails to start when mid-sentence synthesis fails before the word is t
   ),
 );
 
-it.effect("fails readers when synthesis breaks off after the first audio", () =>
+it.effect("fails live readers and refuses to replay audio cut short by a synthesis failure", () =>
   Effect.gen(function* () {
     const source = yield* Queue.unbounded<Uint8Array, SpeechSynthesisError | Cause.Done>();
     yield* Effect.gen(function* () {
       const streams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
-      yield* Queue.offer(source, Uint8Array.of(1));
+      const frame = new Uint8Array(208);
+      frame.set([0xff, 0xfb, 0x50]);
+      yield* Queue.offer(source, frame);
       const token = yield* streams.start("xai", request);
+      const first = yield* Deferred.make<Uint8Array>();
+      const live = yield* Stream.runForEach((yield* streams.read(token))!, (chunk) =>
+        Deferred.succeed(first, chunk),
+      ).pipe(Effect.forkChild);
+      expect(yield* Deferred.await(first)).toEqual(frame);
       yield* Queue.fail(
         source,
         new SpeechSynthesisError({ provider: "xai", reason: "unavailable" }),
       );
-      expect(Exit.isFailure(yield* Effect.exit(audio(yield* streams.read(token))))).toBe(true);
+      expect(Exit.isFailure(yield* Fiber.await(live))).toBe(true);
+      expect(yield* streams.read(token)).toBeUndefined();
+      expect(yield* streams.read(token, 0)).toBeUndefined();
     }).pipe(Effect.provide(withSource(Stream.fromQueue(source))));
   }),
 );

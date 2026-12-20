@@ -85,7 +85,7 @@ export class SpeechSynthesisStreams extends Context.Service<
     ) => Effect.Effect<string, SpeechSynthesisError | ServerSettingsError>;
     /**
      * The audio from its start, or from the frame playing at `at` seconds, then live as it is
-     * produced; `undefined` once expired or before that audio exists.
+     * produced; `undefined` after failure, once expired or before that audio exists.
      */
     readonly read: (
       token: string,
@@ -341,7 +341,9 @@ const make = Effect.gen(function* () {
   const read = (token: string, at?: number) =>
     Effect.sync(() => {
       const job = jobs.get(token);
-      if (!job) return undefined;
+      // A player can retry a broken stream. Replaying the same partial audio with a 200
+      // would break the connection again and keep the player retrying.
+      if (!job || job.failed) return undefined;
       // Players that cannot seek a stream of unknown length open it again where they want to be.
       const served = at === undefined ? 0 : job.chunks.length;
       let head: Stream.Stream<Uint8Array> = Stream.empty;
